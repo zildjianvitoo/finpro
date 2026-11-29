@@ -443,7 +443,7 @@ struct ExportPreviewView: View {
 
                 // The system player, full screen, with its own controls (shares this player).
                 Button { FullScreenVideoPresenter.present(player.player) } label: {
-                    Image(systemName: "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left")
+                    Image(systemName: "viewfinder")
                         .font(.title3)
                         .frame(minWidth: fullScreenButtonSize, minHeight: 24)
                         .contentShape(Rectangle())
