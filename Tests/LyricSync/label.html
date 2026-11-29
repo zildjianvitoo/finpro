@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyric Labels</title>
+<style>
+  :root { --bg: #faf7f9; --ink: #2b1530; --muted: #8a7690; --accent: #6d1f5e; --row: #f1e6ef; --done: #e3f3e6; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #17111a; --ink: #f2e9f4; --muted: #a596aa; --accent: #e08ad0; --row: #2a1f2e; --done: #1f3424; } }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.4 -apple-system, system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.help { color: var(--muted); margin: 0 0 12px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 12px; }
+  label.file { display: inline-flex; flex-direction: column; font-size: 12px; color: var(--muted); }
+  button, select, input[type=number] { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--muted); background: transparent; color: var(--ink); }
+  button.primary { background: var(--accent); color: white; border-color: var(--accent); }
+  audio { width: 100%; }
+  #status { font-variant-numeric: tabular-nums; color: var(--muted); margin: 8px 0; }
+  ol { list-style: none; padding: 0; margin: 0; }
+  li { display: grid; grid-template-columns: 74px 74px 1fr; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  li .lrc { color: var(--muted); }
+  li.labelled { background: var(--done); }
+  li.next { outline: 2px solid var(--accent); }
+  li.selected { background: var(--row); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lyric line labels</h1>
+  <p class="help">Load the song and its <code>.lines.json</code> (from <code>run.sh lines</code>). Press <b>Space</b> the moment each
+    line's first word starts (the outlined line). <b>Backspace</b> undoes, <b>S</b> skips a line nobody sings. Click a line to replay
+    from just before it; <b>←/→</b> nudge its label by 0.05 s, <b>Delete</b> removes it. Then <b>Download</b> and save it next to
+    the lines file as <code>&lt;song name&gt;.json</code>.<br>
+    To check labels made by a recognizer (Whisper), also load them as <i>Labels to review</i>: click each green line, listen,
+    nudge or delete it. Lines left white were not labelled; click one and tap Space to label it.</p>
+  <div class="controls">
+    <label class="file">Song<input type="file" id="audioFile" accept="audio/*"></label>
+    <label class="file">Lines (.lines.json)<input type="file" id="linesFile" accept=".json,application/json"></label>
+    <label class="file">Labels to review (optional)<input type="file" id="labelsFile" accept=".json,application/json"></label>
+  </div>
+  <audio id="audio" controls></audio>
+  <div class="controls">
+    <span>Speed</span>
+    <select id="rate"><option value="1">1×</option><option value="0.75" selected>0.75×</option><option value="0.5">0.5×</option></select>
+    <span>Reaction (ms)</span><input id="reaction" type="number" value="150" min="0" max="400" step="10" style="width:80px">
+    <button id="download" class="primary">Download</button>
+  </div>
+  <div id="status">No song loaded.</div>
+  <ol id="list"></ol>
+</main>
+<script>
+  const audio = document.getElementById('audio');
+  const list = document.getElementById('list');
+  const status = document.getElementById('status');
+  let songName = '', lines = [], marks = [], next = 0, selected = -1;
+
+  function fmt(t) { return t == null ? '—' : t.toFixed(2); }
+  function render() {
+    list.innerHTML = '';
+    lines.forEach((line, i) => {
+      const li = document.createElement('li');
+      li.className = (marks[i] != null ? 'labelled ' : '') + (i === next ? 'next ' : '') + (i === selected ? 'selected' : '');
+      li.innerHTML = `<span>${fmt(marks[i])}</span><span class="lrc">${fmt(line.start)}</span><span></span>`;
+      li.lastChild.textContent = line.text;
+      li.onclick = () => { selected = i; const t = marks[i] ?? line.start; audio.currentTime = Math.max(0, t - 1.5); audio.play(); render(); };
+      list.appendChild(li);
+    });
+    const done = marks.filter(m => m != null).length;
+    status.textContent = `${songName || 'No song'} — ${done} of ${lines.length} lines labelled`;
+    list.children[Math.max(0, next - 2)]?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+
+  document.getElementById('audioFile').onchange = e => {
+    const file = e.target.files[0]; if (!file) return;
+    songName = file.name; audio.src = URL.createObjectURL(file); audio.playbackRate = +document.getElementById('rate').value; render();
+  };
+  document.getElementById('linesFile').onchange = async e => {
+    const file = e.target.files[0]; if (!file) return;
+    const data = JSON.parse(await file.text());
+    lines = data.lines; songName = songName || data.file; marks = lines.map(() => null); next = 0; selected = -1; render();
+  };
+  document.getElementById('labelsFile').onchange = async e => {
+    const file = e.target.files[0]; if (!file || !lines.length) { status.textContent = 'Load the lines first.'; return; }
+    const data = JSON.parse(await file.text());
+    // Each label goes to the unlabelled line of the same text whose synced time is nearest.
+    for (const label of data.lines) {
+      let best = -1;
+      lines.forEach((line, i) => {
+        if (marks[i] == null && line.text === label.text && Math.abs(line.start - label.start) <= 10 &&
+            (best < 0 || Math.abs(line.start - label.start) < Math.abs(lines[best].start - label.start))) best = i;
+      });
+      if (best >= 0) marks[best] = label.start;
+    }
+    next = lines.length; selected = -1; render();
+  };
+  document.getElementById('rate').onchange = e => { audio.playbackRate = +e.target.value; };
+
+  document.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || !lines.length) return;
+    // The tap comes a reaction time after the word; at a slower speed that is less song time.
+    const reaction = (+document.getElementById('reaction').value / 1000) * audio.playbackRate;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      // Reviewing: Space labels the clicked line; tapping along: the next one.
+      if (selected >= 0 && next >= lines.length) { marks[selected] = Math.max(0, audio.currentTime - reaction); render(); }
+      else if (next < lines.length) { marks[next] = Math.max(0, audio.currentTime - reaction); next++; render(); }
+    } else if ((e.code === 'Delete' || (e.code === 'Backspace' && next >= lines.length)) && selected >= 0) {
+      e.preventDefault();
+      marks[selected] = null; render();
+    } else if (e.code === 'Backspace') {
+      e.preventDefault();
+      if (next > 0) { next--; marks[next] = null; render(); }
+    } else if (e.key === 's' || e.key === 'S') {
+      if (next < lines.length) { marks[next] = null; next++; render(); }
+    } else if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && selected >= 0 && marks[selected] != null) {
+      e.preventDefault();
+      marks[selected] = Math.max(0, marks[selected] + (e.code === 'ArrowLeft' ? -0.05 : 0.05)); render();
+    }
+  });
+
+  document.getElementById('download').onclick = () => {
+    const labelled = lines.map((l, i) => ({ text: l.text, start: marks[i] })).filter(l => l.start != null)
+      .map(l => ({ text: l.text, start: Math.round(l.start * 1000) / 1000 }));
+    const blob = new Blob([JSON.stringify({ file: songName, source: 'tap', lines: labelled }, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = songName.replace(/\.[^.]+$/, '') + '.json'; a.click();
+  };
+</script>
+</body>
+</html>
