@@ -2,8 +2,9 @@
 //  NativeSaveChangesAlert.swift
 //  finpro
 //
-//  Reusable 2-button "Save Changes?" system alert with a native iOS blue primary "Save" button
+//  Reusable "Save Changes?" system alert with a native iOS blue primary "Save" button
 //  (instead of the app's plum AccentColor) for leaving unsaved edits on fresh takes and drafts.
+//  Save keeps the edits and leaves, Don't Save leaves without them, Cancel stays on the screen.
 //
 
 import SwiftUI
@@ -13,9 +14,10 @@ struct NativeSaveChangesAlert: ViewModifier {
     @Binding var isPresented: Bool
     let title: String
     let message: String
+    let discardTitle: String
     let cancelTitle: String
     let saveTitle: String
-    let onCancel: () -> Void
+    let onDiscard: () -> Void
     let onSave: () -> Void
 
     @State private var activeAlert: UIAlertController?
@@ -52,18 +54,24 @@ struct NativeSaveChangesAlert: ViewModifier {
         }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.view.tintColor = .systemBlue
+        let discard = UIAlertAction(title: discardTitle, style: .destructive) { _ in
+            activeAlert = nil
+            isPresented = false
+            onDiscard()
+        }
+        // Cancel only closes the alert: the user stays on the screen with nothing lost.
         let cancel = UIAlertAction(title: cancelTitle, style: .cancel) { _ in
             activeAlert = nil
             isPresented = false
-            onCancel()
         }
         let save = UIAlertAction(title: saveTitle, style: .default) { _ in
             activeAlert = nil
             isPresented = false
             onSave()
         }
-        alert.addAction(cancel)
         alert.addAction(save)
+        alert.addAction(discard)
+        alert.addAction(cancel)
         alert.preferredAction = save
         activeAlert = alert
         presenter.present(alert, animated: true)
@@ -71,23 +79,25 @@ struct NativeSaveChangesAlert: ViewModifier {
 }
 
 extension View {
-    /// Presents the reusable native iOS blue 2-button "Save Changes?" alert.
+    /// Presents the reusable native iOS blue "Save Changes?" alert (Save, Don't Save, Cancel).
     func saveChangesAlert(
         isPresented: Binding<Bool>,
         title: String = "Save Changes?",
         message: String = "Your edits haven't been saved. Would you like to save them before leaving?",
+        discardTitle: String = "Don't Save",
         cancelTitle: String = "Cancel",
         saveTitle: String = "Save",
-        onCancel: @escaping () -> Void,
+        onDiscard: @escaping () -> Void,
         onSave: @escaping () -> Void
     ) -> some View {
         modifier(NativeSaveChangesAlert(
             isPresented: isPresented,
             title: title,
             message: message,
+            discardTitle: discardTitle,
             cancelTitle: cancelTitle,
             saveTitle: saveTitle,
-            onCancel: onCancel,
+            onDiscard: onDiscard,
             onSave: onSave
         ))
     }

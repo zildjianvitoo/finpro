@@ -322,7 +322,10 @@ struct ExportPreviewView: View {
         }
         .saveChangesAlert(
             isPresented: $confirmsLeave,
-            onCancel: {
+            message: keepsCoverOnLeave
+                ? "Your sound changes haven't been saved. Would you like to save them before leaving?"
+                : "Save this cover as a draft before leaving? If you don't save, your recording will be deleted.",
+            onDiscard: {
                 if keepsCoverOnLeave {
                     onStartOver()
                 } else {
