@@ -96,6 +96,7 @@ nonisolated struct PrepareSongUseCase: Sendable {
     /// the trimmed timeline), the guide has one note per sung word instead of the raw pitch notes.
     func executeChoices(audioURL: URL, trimRange: ClosedRange<TimeInterval>, vocalRange: VocalRange,
                         lyricLines: [LyricGuideNotesUseCase.Line] = [],
+                        lyricLinesForTrim: (@Sendable (ClosedRange<TimeInterval>) -> [LyricGuideNotesUseCase.Line])? = nil,
                         recommendationLimit: Int? = nil,
                         progress: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Choices {
         guard trimRange.lowerBound.isFinite, trimRange.upperBound.isFinite,
@@ -131,10 +132,18 @@ nonisolated struct PrepareSongUseCase: Sendable {
             }
         } ?? []
         let duration = trimRange.upperBound - trimRange.lowerBound
-        let lyricLines = clipStartShift > 0 ? lyricLines.map { line in
-            LyricGuideNotesUseCase.Line(start: line.start + clipStartShift, end: line.end + clipStartShift,
-                                        wordWeights: line.wordWeights, words: line.words)
-        } : lyricLines
+        // The earlier start takes in the words sung before the chosen start, so the lines are cut
+        // again for it; without `lyricLinesForTrim` they are only moved (those words stay out).
+        let lyricLines: [LyricGuideNotesUseCase.Line] = if clipStartShift <= 0 {
+            lyricLines
+        } else if let lyricLinesForTrim {
+            lyricLinesForTrim(trimRange)
+        } else {
+            lyricLines.map { line in
+                LyricGuideNotesUseCase.Line(start: line.start + clipStartShift, end: line.end + clipStartShift,
+                                            wordWeights: line.wordWeights, words: line.words)
+            }
+        }
 
         // Pitch extraction (CREPE) and word recognition (SpeechTranscriber) both read only the
         // separated vocal stem, so they run in parallel.

@@ -318,13 +318,11 @@ final class ImportSongViewModel {
         let trim = selectionStart...(selectionStart + selectionLength)
         preparingAudio = audio
         preparingLength = selectionLength
-        let lyrics = lyricsOnPreparedTimeline(trim)
+        let songLines: [LyricLine]
+        if case .found(let song) = lyrics { songLines = song.lines } else { songLines = [] }
+        let lyrics = Self.lines(songLines, in: trim)
         preparedLyrics = lyrics
-        // The parser spread each line's words by syllable count, so their lengths are the weights.
-        let lyricLines = lyrics.map { line in
-            LyricGuideNotesUseCase.Line(start: line.start, end: line.end, wordWeights: line.words.map { $0.end - $0.start },
-                                        words: line.words.map(\.text))
-        }
+        let lyricLines = Self.guideLines(lyrics)
         status = .preparing(step: "Starting…")
         let token = generation
         let clock = ContinuousClock()
@@ -333,7 +331,9 @@ final class ImportSongViewModel {
         preparation = Task { [prepare] in
             do {
                 let choices = try await prepare.executeChoices(audioURL: audio.url, trimRange: trim, vocalRange: range,
-                                                               lyricLines: lyricLines, recommendationLimit: 1) { step in
+                                                               lyricLines: lyricLines,
+                                                               lyricLinesForTrim: { Self.guideLines(Self.lines(songLines, in: $0)) },
+                                                               recommendationLimit: 1) { step in
                     let now = clock.now
                     marks.withLock { $0.append((step, now)) }
                     Task { @MainActor in
@@ -348,7 +348,7 @@ final class ImportSongViewModel {
                 let preparedStart = trim.lowerBound - choices.clipStartShift
                 let leadDuration = choices.leadIn?.duration ?? 0
                 let rawLeadLyrics = leadDuration > 0
-                    ? Self.delayed(lyricsOnPreparedTimeline(max(0, preparedStart - leadDuration)...preparedStart),
+                    ? Self.delayed(Self.lines(songLines, in: max(0, preparedStart - leadDuration)...preparedStart),
                                    by: -leadDuration)
                     : []
                 // Assign distinct negative IDs so a line straddling `preparedStart` never duplicates
@@ -356,8 +356,9 @@ final class ImportSongViewModel {
                 let leadLyrics = rawLeadLyrics.enumerated().map { index, line in
                     LyricLine(id: -(index + 1), text: line.text, start: line.start, end: line.end, words: line.words)
                 }
-                preparedLyrics = leadLyrics + Self.lyrics(Self.delayed(lyrics, by: choices.clipStartShift),
-                                                          sungAt: choices.guideWords, shift: choices.lyricLineShift)
+                // Cut again from the earlier start, so the words sung before the chosen start are kept.
+                let mainLyrics = choices.clipStartShift > 0 ? Self.lines(songLines, in: preparedStart...trim.upperBound) : lyrics
+                preparedLyrics = leadLyrics + Self.lyrics(mainLyrics, sungAt: choices.guideWords, shift: choices.lyricLineShift)
                 Self.logPreparationTiming(duration: trim.upperBound - trim.lowerBound, started: started, finished: finished,
                                           marks: marks.withLock { $0 })
                 Self.logPrepared(choices, lyricLines: lyricLines.count, file: audio.url.lastPathComponent,
@@ -530,10 +531,17 @@ final class ImportSongViewModel {
         }
     }
 
-    /// The lines sung in `trim`, shifted so the part starts at 0 like the prepared song.
-    private func lyricsOnPreparedTimeline(_ trim: ClosedRange<TimeInterval>) -> [LyricLine] {
-        guard case .found(let song) = lyrics else { return [] }
-        return song.lines.compactMap { $0.clipped(to: trim) }
+    /// `songLines` (song timeline) cut to `trim`, shifted so the part starts at 0.
+    nonisolated private static func lines(_ songLines: [LyricLine], in trim: ClosedRange<TimeInterval>) -> [LyricLine] {
+        songLines.compactMap { $0.clipped(to: trim) }
+    }
+
+    /// The parser spread each line's words by syllable count, so their lengths are the weights.
+    nonisolated private static func guideLines(_ lines: [LyricLine]) -> [LyricGuideNotesUseCase.Line] {
+        lines.map { line in
+            LyricGuideNotesUseCase.Line(start: line.start, end: line.end, wordWeights: line.words.map { $0.end - $0.start },
+                                        words: line.words.map(\.text))
+        }
     }
 
     /// Asks Shazam for the song's name. A match becomes the lyrics search terms and, once the song
@@ -567,6 +575,10 @@ final class ImportSongViewModel {
             switch lyrics {
             case .notFound, .failed, .idle: if renamed { searchLyrics() }
             case .loading: if waited { if renamed { searchLyrics() } else { lyrics = .notFound } }
+            case .found(let song) where renamed && lyricsNeedRecognizedName(song):
+                // The file's name found another performer's version: search with Shazam's name,
+                // keeping these lyrics if that finds nothing.
+                searchLyrics(keeping: song)
             case .found(let song):
                 // Shazam verified a constant intro offset (e.g. +5 s vinyl/MV intro) after LRCLIB
                 // already returned studio-timed lyrics: shift them so the trimmer matches the audio.
@@ -590,27 +602,43 @@ final class ImportSongViewModel {
         }
     }
 
+    /// Whether Shazam named a performer the lyrics are not by (so they are another version's).
+    private func lyricsNeedRecognizedName(_ song: SongLyrics) -> Bool {
+        guard let artist = (recognized ?? nil)?.artist, !artist.isEmpty else { return false }
+        return !SongArtist.same(song.matchedArtist, artist)
+    }
+
     /// Looks up synced lyrics for `lyricsTitle` / `lyricsArtist` (also the manual search).
     func searchLyrics() {
+        searchLyrics(keeping: nil)
+    }
+
+    /// `fallback`: lyrics already shown, kept on screen during the search and kept if it finds nothing.
+    private func searchLyrics(keeping fallback: SongLyrics?) {
         guard let audio else { return }
         let title = lyricsTitle.trimmingCharacters(in: .whitespaces)
         let artist = lyricsArtist.trimmingCharacters(in: .whitespaces)
         guard !title.isEmpty else {
-            lyrics = .notFound
+            lyrics = fallback.map { .found($0) } ?? .notFound
             return
         }
         lyricsLookup?.cancel()
-        lyrics = .loading
+        if fallback == nil { lyrics = .loading }
         lyricsLookup = Task { [lyricsProvider] in
             do {
-                let found = try await lyricsProvider.lyrics(title: title, artist: artist.isEmpty ? nil : artist,
+                var found = try await lyricsProvider.lyrics(title: title, artist: artist.isEmpty ? nil : artist,
                                                             duration: audio.duration, audioURL: audio.url)
                 try Task.checkCancellation()
-                // Shazam named the song while this search ran: try that name before giving up.
+                // Shazam named the song while this search ran: try that name before giving up, or
+                // when these lyrics are by another performer than the one Shazam heard.
                 let current = (lyricsTitle.trimmingCharacters(in: .whitespaces), lyricsArtist.trimmingCharacters(in: .whitespaces))
-                if found == nil, current != (title, artist), !current.0.isEmpty {
-                    searchLyrics()
+                if current != (title, artist), !current.0.isEmpty, found.map(lyricsNeedRecognizedName) ?? true {
+                    searchLyrics(keeping: found ?? fallback)
                     return
+                }
+                if found == nil, let fallback {
+                    if appliedTimelineOffset { return }
+                    found = fallback
                 }
                 if found == nil, isIdentifyingSong {
                     // Shazam may still name the song; keep loading until it answers (see `recognize`).
@@ -690,10 +718,25 @@ final class ImportSongViewModel {
         return song.lines.first(where: isInSelection)?.id
     }
 
+    /// A break after a line in synced lyrics marks where its text ends; its last note is often held
+    /// on (up to about 3.5 s on the test songs), so the line stays active this long into the break.
+    private static let lineHoldAfterEnd: TimeInterval = 3
+
     /// The line being sung during the selection preview.
     var activeLineID: Int? {
+        guard let time = playbackTime, case .found(let song) = lyrics,
+              let index = song.lines.lastIndex(where: { $0.start <= time }) else { return nil }
+        let line = song.lines[index]
+        let nextStart = index + 1 < song.lines.count ? song.lines[index + 1].start : .infinity
+        let sungUntil = max(line.end, min(nextStart, line.end + Self.lineHoldAfterEnd))
+        return time < sungUntil ? line.id : nil
+    }
+
+    /// The line the lyrics card centres on during the preview: the one being sung or, in a break
+    /// between lines (synced lyrics often mark where a line ends), the next one to be sung.
+    var previewLineID: Int? {
         guard let time = playbackTime, case .found(let song) = lyrics else { return nil }
-        return song.lines.last { $0.start <= time && time < $0.end }?.id
+        return activeLineID ?? song.lines.first { $0.start > time }?.id ?? song.lines.last?.id
     }
 
     // MARK: - Selection preview

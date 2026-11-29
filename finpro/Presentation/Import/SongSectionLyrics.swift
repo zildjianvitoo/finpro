@@ -54,8 +54,12 @@ struct SongSectionLyrics: View {
     }
 
     private func lyricsList(_ song: SongLyrics) -> some View {
-        let activeID = userScrolling ? centeredID : viewModel.activeLineID ?? viewModel.firstSelectedLineID
-        let neighbors = activeID.flatMap { id in
+        // Highlighted: the line being sung (or, at rest, the part's first line). Centred: that line,
+        // or in a break between lines the next one, so the card never goes blank while playing.
+        let activeID = userScrolling ? centeredID
+            : viewModel.isPlayingSelection ? viewModel.activeLineID : viewModel.firstSelectedLineID
+        let anchorID = userScrolling ? centeredID : viewModel.previewLineID ?? viewModel.firstSelectedLineID
+        let neighbors = anchorID.flatMap { id in
             song.lines.firstIndex { $0.id == id }
         }.map { index in
             Set(song.lines[max(0, index - 1)...min(song.lines.count - 1, index + 1)].map(\.id))
@@ -99,9 +103,9 @@ struct SongSectionLyrics: View {
             guard userScrolling, let line = song.lines.first(where: { $0.id == id }) else { return }
             viewModel.selectionStart = min(line.start, viewModel.maximumStart)
         }
-        .onChange(of: viewModel.activeLineID) { _, id in follow(id) }
+        .onChange(of: viewModel.previewLineID) { _, id in follow(id ?? viewModel.firstSelectedLineID) }
         .onChange(of: viewModel.firstSelectedLineID) { _, id in
-            if viewModel.activeLineID == nil { follow(id) }
+            if viewModel.previewLineID == nil { follow(id) }
         }
         .onAppear { follow(viewModel.firstSelectedLineID, animated: false) }
     }

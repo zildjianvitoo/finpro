@@ -18,6 +18,9 @@ nonisolated enum SongTitleGuess {
 
     static func from(fileName: String) -> (title: String, artist: String?) {
         var name = fileName.replacingOccurrences(of: "_", with: " ")
+        // A URL-style slug ("a-whole-new-world"): its hyphens are the spaces. Names with spaces
+        // keep theirs ("Hati-Hati di Jalan").
+        if !name.contains(" ") { name = name.replacingOccurrences(of: "-", with: " ") }
         // Download sites ("y2mate.com - ", "(SPOTIFY-DOWNLOADER.COM)") and bit rates ("192 kbps").
         for pattern in [#"[\[(]?\b[\w-]+\.(?:com|net|org|io|cc|to|me|app|co|is|ch|nu)\b[\])]?"#, #"\b\d{2,3}\s?kbps\b"#] {
             name = name.replacingOccurrences(of: pattern, with: " ", options: [.regularExpression, .caseInsensitive])
